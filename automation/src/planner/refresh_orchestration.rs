@@ -16,6 +16,14 @@ mod legacy_artifact_status;
 #[path = "source_year_coverage.rs"]
 mod source_year_coverage;
 
+pub fn run_source_year_coverage_check(repository_root: &Path) -> Result<(), String> {
+    run_source_year_coverage_check_at_source_root(&repository_root.join("source"))
+}
+
+pub fn run_source_year_coverage_check_at_source_root(source_root: &Path) -> Result<(), String> {
+    source_year_coverage::run_from_cached_materials(source_root)
+}
+
 const REFRESH_SECTIONS: &[SectionDefinition] = &[
     SectionDefinition {
         id: "grc-discovery",

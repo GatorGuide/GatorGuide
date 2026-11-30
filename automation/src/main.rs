@@ -15,8 +15,10 @@ use gator_guide_automation::{
         render_equivalency_guide_report_markdown, render_equivalency_guide_typescript,
         render_transfer_equivalency_catalog_typescript, run_build_source_fingerprints,
         run_owner_source_link_probe, run_planner_refresh, run_publish_readiness,
-        run_source_backed_coverage_audit, run_spot_check_major, split_inline_sequence_segments,
-        synthesize_equivalency_rules,
+        run_source_backed_coverage_audit, run_source_year_coverage_check,
+        run_source_year_coverage_check_at_source_root, run_spot_check_major,
+        split_inline_sequence_segments, synthesize_equivalency_rules,
+        write_source_pipeline_report_artifacts,
     },
 };
 use serde_json::Value;
@@ -28,6 +30,12 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args
+        .first()
+        .is_some_and(|command| command == "verify-source-pipeline")
+    {
+        return verify_source_pipeline_command(&args[1..]);
+    }
     if args
         .first()
         .is_some_and(|command| command == "verify-source-pipeline-core")
@@ -99,6 +107,61 @@ fn main() -> ExitCode {
     }
 }
 
+fn verify_source_pipeline_command(args: &[String]) -> ExitCode {
+    let target_plan_ids = match parse_target_plan_ids(args) {
+        Ok(target_plan_ids) => target_plan_ids,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let root = match repository_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let source_root = root.join("source");
+    let input = serde_json::json!({
+        "sourceRoot": source_root.display().to_string(),
+        "loadCanonicalRegistry": true,
+        "validationTargetPlanId": target_plan_ids.first()
+    });
+    let execution = match build_source_pipeline_core_execution_from_json(&input) {
+        Ok(execution) => execution,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (_, markdown_path) =
+        match write_source_pipeline_report_artifacts(&source_root, &execution.report) {
+            Ok(paths) => paths,
+            Err(error) => {
+                eprintln!("Error: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+    if execution.exit_code != 0 {
+        for check in execution
+            .report
+            .checks
+            .iter()
+            .filter(|check| check.status == "failed")
+        {
+            eprintln!("Source pipeline validation failed: {}", check.label);
+            for detail in &check.details {
+                eprintln!("- {detail}");
+            }
+        }
+        return ExitCode::from(u8::try_from(execution.exit_code).unwrap_or(1));
+    }
+    println!("Transfer planner source pipeline invariants passed.");
+    println!("Report: {}", markdown_path.display());
+    ExitCode::SUCCESS
+}
+
 fn verify_source_pipeline_core_command(args: &[String]) -> ExitCode {
     let target_plan_ids = match parse_target_plan_ids(args) {
         Ok(target_plan_ids) => target_plan_ids,
@@ -107,13 +170,6 @@ fn verify_source_pipeline_core_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if target_plan_ids.len() > 1 {
-        eprintln!(
-            "Source pipeline validation supports one target plan at a time; received {}.",
-            target_plan_ids.join(", ")
-        );
-        return ExitCode::FAILURE;
-    }
     let mut input_json = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut input_json) {
         eprintln!("could not read source-pipeline input from stdin: {error}");
@@ -143,13 +199,47 @@ fn verify_source_pipeline_core_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let report_paths = if args.iter().any(|arg| arg == "--write-reports") {
+        let Some(source_root) = input.get("sourceRoot").and_then(Value::as_str) else {
+            eprintln!("--write-reports requires a string sourceRoot in the input context");
+            return ExitCode::FAILURE;
+        };
+        match write_source_pipeline_report_artifacts(Path::new(source_root), &execution.report) {
+            Ok((json_path, markdown_path)) => Some(serde_json::json!({
+                "json": json_path.to_string_lossy(),
+                "markdown": markdown_path.to_string_lossy()
+            })),
+            Err(error) => {
+                eprintln!("could not write source-pipeline reports: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let exit_code = execution.exit_code;
-    let output = serde_json::json!({
+    if exit_code != 0 {
+        for check in execution
+            .report
+            .checks
+            .iter()
+            .filter(|check| check.status == "failed")
+        {
+            eprintln!("Source pipeline validation failed: {}", check.label);
+            for detail in &check.details {
+                eprintln!("- {detail}");
+            }
+        }
+    }
+    let mut output = serde_json::json!({
         "report": execution.report,
         "json": execution.artifacts.json,
         "markdown": execution.artifacts.markdown,
         "exitCode": exit_code
     });
+    if let Some(report_paths) = report_paths {
+        output["reportPaths"] = report_paths;
+    }
     let encoded = match serde_json::to_vec(&output) {
         Ok(encoded) => encoded,
         Err(error) => {
@@ -190,6 +280,18 @@ fn run(args: Vec<String>) -> Result<(), String> {
             run_build_source_fingerprints(&repository_root, &args[1..]).map(|_| ())
         }
         "discover-grc-materials" => discover_grc_materials(&repository_root, &args[1..]),
+        "check-source-year-coverage" => {
+            if args.len() == 1 {
+                run_source_year_coverage_check(&repository_root)
+            } else if args.len() == 3 && args[1] == "--source-root" {
+                run_source_year_coverage_check_at_source_root(&resolve_from_root(
+                    &repository_root,
+                    &args[2],
+                ))
+            } else {
+                Err("Usage: check-source-year-coverage [--source-root <path>]".to_string())
+            }
+        }
         "refresh-deadlines" => refresh_deadlines_command(&repository_root, &args[1..]),
         "ingest-uw-catalog" => ingest_uw_catalog_command(&repository_root, &args[1..]),
         "parse-equivalency-guide-rows" => parse_equivalency_guide_rows_command(&args[1..]),
@@ -666,6 +768,7 @@ fn print_usage() {
            cargo run --manifest-path automation/Cargo.toml -- probe-owner-source-links --target-plan-id <id> [checks]\n\
            cargo run --manifest-path automation/Cargo.toml -- spot-check-planner-major [--list | --commands | --target-plan-id <id> [checks]]\n\
            cargo run --manifest-path automation/Cargo.toml -- discover-grc-materials [--refresh] [--cache-only]\n\
+           cargo run --manifest-path automation/Cargo.toml -- check-source-year-coverage [--source-root <path>]\n\
            cargo run --manifest-path automation/Cargo.toml -- refresh-deadlines\n\
            cargo run --manifest-path automation/Cargo.toml -- ingest-uw-catalog [--cache-only]\n\
            cargo run --manifest-path automation/Cargo.toml -- parse-equivalency-guide-rows < parser-input.json\n\
@@ -685,8 +788,10 @@ fn print_usage() {
            cargo run --manifest-path automation/Cargo.toml -- collect-opportunities --category scholarships --output <path>\n\
            cargo run --manifest-path automation/Cargo.toml -- audit-planner-publish-readiness [--mode <mode>] [--run-checks]\n\
            cargo run --manifest-path automation/Cargo.toml -- audit-source-backed-coverage [--mapping-only | --generated-registry-only] [--report-only] [--target-plan-id <id>] [--protected-only] --context-stdin\n\
-           cargo run --manifest-path automation/Cargo.toml -- verify-source-pipeline-core [--target-plan-id <id>] < validation-context.json\n\n\
+           cargo run --manifest-path automation/Cargo.toml -- verify-source-pipeline [--target-plan-id <id>]\n\
+           cargo run --manifest-path automation/Cargo.toml -- verify-source-pipeline-core [--target-plan-id <id>] [--write-reports] < validation-context.json\n\n\
          discover-grc-materials parses Green River's official catalog archive and annual-schedule links.\n\
+         check-source-year-coverage renders the coverage report from cached Green River materials without refreshing or downloading sources.\n\
          refresh-deadlines fetches the configured official deadline sources and updates the opportunity catalog.\n\
          build-source-fingerprints writes source and requirement fingerprints, classification reports, and the generated registry; missing prerequisite reports are produced by their maintained Node scripts.\n\
          probe-owner-source-links checks supplemental document links for a selected planner source owner; TypeScript planner registry data is loaded from the canonical source modules.\n\
@@ -709,6 +814,6 @@ fn print_usage() {
          collect-opportunities fetches only source URLs already listed in starter-opportunities.json and emits a review-only report; it never edits the catalog.\n\
          audit-planner-publish-readiness writes one of the four transfer-planner publish-readiness audits; --run-checks executes the release-readiness command sequence.\n\
          audit-source-backed-coverage scores the planner context JSON on stdin and writes the source-backed coverage, generated-registry, or mapping audit. The CJS launcher remains the npm entry point because it supplies the TypeScript planner runtime.\n\
-         verify-source-pipeline-core reads a JSON context from stdin; sourceRoot loads existing reports, and loadCanonicalRegistry=true reads planner TypeScript registries through the read-only Node adapter. It emits report JSON and Markdown in a JSON envelope and never writes generated report files."
+         verify-source-pipeline reads canonical source data and existing reports, then writes the CJS-compatible JSON and Markdown validation reports. verify-source-pipeline-core reads a JSON context from stdin; sourceRoot loads existing reports, and loadCanonicalRegistry=true reads planner TypeScript registries through the read-only Node adapter. It emits report JSON and Markdown in a JSON envelope; --write-reports explicitly writes both reports beneath sourceRoot/.tmp/reports."
     );
 }

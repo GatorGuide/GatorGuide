@@ -33,6 +33,23 @@ struct SourceYearCoverageReport {
     required_actions: Vec<String>,
 }
 
+pub(super) fn run_from_cached_materials(source_root: &Path) -> Result<(), String> {
+    let materials_path = source_root
+        .join(".tmp/reports")
+        .join("transfer-planner-grc-public-materials.json");
+    if !materials_path.is_file() {
+        return Err(format!(
+            "Missing {}. Run planner refresh first so public source discovery is available.",
+            materials_path.display()
+        ));
+    }
+    let contents = fs::read_to_string(&materials_path)
+        .map_err(|error| format!("could not read {}: {error}", materials_path.display()))?;
+    let materials: GrcPublicMaterials = serde_json::from_str(&contents)
+        .map_err(|error| format!("could not parse {}: {error}", materials_path.display()))?;
+    write_report(source_root, &materials)
+}
+
 pub(super) fn write_report(
     source_root: &Path,
     materials: &GrcPublicMaterials,
@@ -81,6 +98,14 @@ pub(super) fn write_report(
 }
 
 fn build_report(materials: &GrcPublicMaterials, now: DateTime<Utc>) -> SourceYearCoverageReport {
+    build_report_at(materials, now, Utc::now())
+}
+
+fn build_report_at(
+    materials: &GrcPublicMaterials,
+    now: DateTime<Utc>,
+    generated_at: DateTime<Utc>,
+) -> SourceYearCoverageReport {
     let mut seen_labels = HashSet::new();
     let mut schedule_labels = materials
         .annual_schedules
@@ -146,7 +171,7 @@ fn build_report(materials: &GrcPublicMaterials, now: DateTime<Utc>) -> SourceYea
     }
 
     SourceYearCoverageReport {
-        generated_at: iso_now(Utc::now()),
+        generated_at: iso_now(generated_at),
         now_utc: iso_now(now),
         current_academic_start_year,
         next_academic_start_year,
@@ -378,6 +403,82 @@ mod tests {
             report.discovered_schedule_labels,
             ["2024-2025", "2025-2026", "bad"]
         );
+    }
+
+    #[test]
+    fn report_json_and_markdown_match_the_cjs_fixture_contract() {
+        let input = materials(&["2024-2025", "2025-2026", "bad", "2025-2026"]);
+        let timestamp = at(2025, 10, 1);
+        let report = build_report_at(&input, timestamp, timestamp);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "generatedAt":"2025-10-01T00:00:00.000Z",
+                "nowUtc":"2025-10-01T00:00:00.000Z",
+                "currentAcademicStartYear":2025,
+                "nextAcademicStartYear":2026,
+                "futureCoverageExpectedAfterUtc":"2025-10-01T00:00:00.000Z",
+                "futureCoverageExpectedByNow":true,
+                "latestScheduleStartYear":2025,
+                "discoveredScheduleLabels":["2024-2025","2025-2026","bad"],
+                "scheduleCount":3,
+                "coversCurrentAcademicYear":true,
+                "coversFutureAcademicYear":false,
+                "staleYearCoverage":false,
+                "missingFutureCoverage":true,
+                "currentCatalogLabel":"2026-2027",
+                "currentCatalogRootUrl":"https://example.edu/current",
+                "usedSnapshotFallback":false,
+                "snapshotFallbackReason":null,
+                "outcome":"action-required",
+                "requiredActions":["Future schedule coverage is missing. Expected at least 2026-2027 by now, but latest detected schedule is 2025-2026."]
+            })
+        );
+        assert_eq!(
+            render_markdown(&report),
+            concat!(
+                "# Transfer Planner Source Year Coverage\n\n",
+                "Generated: 2025-10-01T00:00:00.000Z\n",
+                "Now (UTC): 2025-10-01T00:00:00.000Z\n\n",
+                "- Current academic year baseline: 2025-2026\n",
+                "- Next academic year baseline: 2026-2027\n",
+                "- Future coverage expected after: 2025-10-01T00:00:00.000Z\n",
+                "- Future coverage expected by now: yes\n",
+                "- Latest detected schedule start year: 2025\n",
+                "- Covers current academic year: yes\n",
+                "- Covers next academic year: no\n",
+                "- Used snapshot fallback: no\n",
+                "- Outcome: action-required\n\n",
+                "## Discovered Schedule Labels\n\n",
+                "- 2024-2025\n- 2025-2026\n- bad\n\n",
+                "## Required Actions\n\n",
+                "- Future schedule coverage is missing. Expected at least 2026-2027 by now, but latest detected schedule is 2025-2026.\n\n"
+            )
+        );
+    }
+
+    #[test]
+    fn runs_from_cached_materials_without_discovery_or_network_access() {
+        let root = temp_source_root();
+        let report_dir = root.join(".tmp/reports");
+        fs::create_dir_all(&report_dir).unwrap();
+        let materials_path = report_dir.join("transfer-planner-grc-public-materials.json");
+        fs::write(
+            &materials_path,
+            serde_json::to_vec(&materials(&["2025-2026"])).unwrap(),
+        )
+        .unwrap();
+
+        run_from_cached_materials(&root).unwrap();
+
+        let report_path = report_dir.join("transfer-planner-source-year-coverage.json");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+        assert_eq!(report["latestScheduleStartYear"], 2025);
+        assert_eq!(report["scheduleCount"], 1);
+        assert_eq!(report["outcome"], "action-required");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

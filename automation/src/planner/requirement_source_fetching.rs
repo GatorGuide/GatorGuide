@@ -1,5 +1,5 @@
 use reqwest::blocking::Client;
-use reqwest::header::{RETRY_AFTER, USER_AGENT};
+use reqwest::header::{CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::process::{Command, Output, Stdio};
@@ -20,6 +20,8 @@ pub const DEFAULT_CURL_COMMAND: &str = "curl";
 pub const DEFAULT_CURL_ACCEPT_HEADER: &str =
     "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.8,*/*;q=0.7";
 pub const SOURCE_DOWNLOAD_MAX_BUFFER_BYTES: usize = 40 * 1024 * 1024;
+pub const SOURCE_DISCOVERY_CURL_MAX_BUFFER_BYTES: usize = 25 * 1024 * 1024;
+const SOURCE_DISCOVERY_CURL_META_MARKER: &str = "\n__GATORGUIDE_CURL_META__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceFetchMode {
@@ -111,7 +113,18 @@ struct FetchResponse {
     status: u16,
     status_text: String,
     retry_after: Option<String>,
+    final_url: String,
+    content_type: Option<String>,
     body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceDiscoveryHttpResponse {
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub final_url: String,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
 }
 
 impl SourceDownloader {
@@ -175,6 +188,34 @@ impl SourceDownloader {
     ) -> Result<(u16, String, Vec<u8>), String> {
         self.fetch_with_retries_inner(url, timeout)
             .map(|response| (response.status, response.status_text, response.body))
+    }
+
+    /// Fetches a page for primary-source discovery, retaining response metadata and using the
+    /// same bounded curl fallback as the CJS discovery flow only when HTTP transport fails.
+    pub fn fetch_discovery_page(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> Result<SourceDiscoveryHttpResponse, String> {
+        match self.fetch_with_retries_inner(url, timeout) {
+            Ok(response) => Ok(SourceDiscoveryHttpResponse {
+                ok: (200..300).contains(&response.status),
+                status: Some(response.status),
+                final_url: response.final_url,
+                content_type: response.content_type,
+                body: response.body,
+            }),
+            Err(fetch_error) => {
+                self.fetch_discovery_page_with_curl(url, timeout)
+                    .map_err(|curl_error| {
+                        if curl_error.trim().is_empty() {
+                            fetch_error
+                        } else {
+                            curl_error
+                        }
+                    })
+            }
+        }
     }
 
     fn download_uncached(
@@ -287,6 +328,12 @@ impl SourceDownloader {
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
+        let final_url = response.url().to_string();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let body = response
             .bytes()
             .map_err(|error| error.to_string())?
@@ -295,8 +342,63 @@ impl SourceDownloader {
             status: status.as_u16(),
             status_text,
             retry_after,
+            final_url,
+            content_type,
             body,
         })
+    }
+
+    fn fetch_discovery_page_with_curl(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> Result<SourceDiscoveryHttpResponse, String> {
+        let timeout_seconds = timeout
+            .as_secs()
+            .saturating_add(if timeout.subsec_nanos() > 0 { 1 } else { 0 })
+            .max(1);
+        let write_out = format!(
+            "{}%{{http_code}}\\t%{{url_effective}}\\t%{{content_type}}",
+            SOURCE_DISCOVERY_CURL_META_MARKER
+        );
+        let args = [
+            "-L".to_string(),
+            "--silent".to_string(),
+            "--show-error".to_string(),
+            "--max-time".to_string(),
+            timeout_seconds.to_string(),
+            "-A".to_string(),
+            self.inner.options.user_agent.clone(),
+            "-w".to_string(),
+            write_out,
+            url.to_string(),
+        ];
+        let max_buffer_bytes = SOURCE_DISCOVERY_CURL_MAX_BUFFER_BYTES;
+        let output = self
+            .inner
+            .limiter
+            .with_throttle(url, &self.inner.options, || {
+                run_command_bounded_with_timeout(
+                    Command::new(&self.inner.options.curl_command).args(args),
+                    max_buffer_bytes,
+                    Some(timeout),
+                )
+            })
+            .map_err(|error| format!("curl failed for {url}: {error}"))?;
+        if output.stdout.len() > max_buffer_bytes || output.stderr.len() > max_buffer_bytes {
+            return Err(format!(
+                "curl output exceeded the {max_buffer_bytes}-byte buffer limit"
+            ));
+        }
+        if !output.status.success() {
+            let details = normalize_whitespace(&String::from_utf8_lossy(&output.stderr))
+                .or_else(|| normalize_whitespace(&String::from_utf8_lossy(&output.stdout)))
+                .unwrap_or_else(|| format!("curl exited with status {}", output.status));
+            return Err(details);
+        }
+        let response = parse_discovery_curl_response(url, &output.stdout)?;
+        self.inner.limiter.clear_rate_limit_penalty(url);
+        Ok(response)
     }
 
     fn download_with_curl(
@@ -353,6 +455,38 @@ impl SourceDownloader {
             fetch_mode: SourceFetchMode::Curl,
         })
     }
+}
+
+fn parse_discovery_curl_response(
+    url: &str,
+    stdout: &[u8],
+) -> Result<SourceDiscoveryHttpResponse, String> {
+    let marker = SOURCE_DISCOVERY_CURL_META_MARKER.as_bytes();
+    let marker_index = stdout
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .ok_or_else(|| "curl response omitted the discovery metadata marker".to_string())?;
+    let metadata_start = marker_index + marker.len();
+    let metadata = String::from_utf8_lossy(&stdout[metadata_start..]);
+    let mut fields = metadata.split('\t');
+    let status = fields.next().and_then(|value| value.parse::<u16>().ok());
+    let final_url = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(url)
+        .to_string();
+    let content_type = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("text/html")
+        .to_string();
+    Ok(SourceDiscoveryHttpResponse {
+        ok: status.is_some_and(|status| (200..400).contains(&status)),
+        status,
+        final_url,
+        content_type: Some(content_type),
+        body: stdout[..marker_index].to_vec(),
+    })
 }
 
 impl HostRateLimiter {
@@ -670,4 +804,44 @@ fn read_bounded_output(
 fn normalize_whitespace(value: &str) -> Option<String> {
     let normalized = super::requirement_shape::normalize_js_whitespace(value);
     (!normalized.is_empty()).then_some(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SOURCE_DISCOVERY_CURL_META_MARKER, SourceDiscoveryHttpResponse,
+        parse_discovery_curl_response,
+    };
+
+    #[test]
+    fn discovery_curl_metadata_parser_matches_cjs_shape_and_last_marker() {
+        let body = format!("<html>body{SOURCE_DISCOVERY_CURL_META_MARKER}literal</html>");
+        let output = format!(
+            "{body}{SOURCE_DISCOVERY_CURL_META_MARKER}200\thttps://example.edu/final\ttext/html; charset=utf-8"
+        );
+        let parsed =
+            parse_discovery_curl_response("https://example.edu/start", output.as_bytes()).unwrap();
+        assert_eq!(
+            parsed,
+            SourceDiscoveryHttpResponse {
+                ok: true,
+                status: Some(200),
+                final_url: "https://example.edu/final".to_string(),
+                content_type: Some("text/html; charset=utf-8".to_string()),
+                body: body.into_bytes(),
+            }
+        );
+    }
+
+    #[test]
+    fn discovery_curl_metadata_parser_preserves_cjs_missing_metadata_fallbacks() {
+        let output = format!("body{SOURCE_DISCOVERY_CURL_META_MARKER}not-a-status\t\t");
+        let parsed =
+            parse_discovery_curl_response("https://example.edu/start", output.as_bytes()).unwrap();
+        assert_eq!(parsed.status, None);
+        assert!(!parsed.ok);
+        assert_eq!(parsed.final_url, "https://example.edu/start");
+        assert_eq!(parsed.content_type.as_deref(), Some("text/html"));
+        assert_eq!(parsed.body, b"body");
+    }
 }

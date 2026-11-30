@@ -57,6 +57,9 @@ mod sequence_text;
 mod source_artifact_cache;
 mod source_backed_coverage;
 mod source_backed_coverage_command;
+mod source_discovery_html;
+mod source_discovery_orchestration;
+mod source_discovery_report;
 mod source_fingerprints;
 mod source_pipeline_structural_patterns;
 mod source_pipeline_trigger_fixtures;
@@ -91,7 +94,10 @@ pub use publish_readiness::{
     build_student_visible_facts, collect_source_backed_blockers, is_student_visible,
     run_publish_readiness,
 };
-pub use refresh_orchestration::run_planner_refresh;
+pub use refresh_orchestration::{
+    run_planner_refresh, run_source_year_coverage_check,
+    run_source_year_coverage_check_at_source_root,
+};
 pub use requirement_adapters::{
     RequirementSourceAdapter, RequirementSourceParserKind, select_requirement_source_adapter,
 };
@@ -590,11 +596,25 @@ pub use source_backed_coverage::{
     write_source_backed_audit_rendered_artifacts_for_args,
 };
 pub use source_backed_coverage_command::run_source_backed_coverage_audit;
+pub use source_discovery_html::{
+    build_discovery_page_evidence, extract_discovery_anchors, extract_discovery_headings,
+    extract_discovery_requirement_snippets, extract_discovery_title,
+};
+pub use source_discovery_orchestration::{
+    SourceDiscoveryHttpInspector, analyze_discovery_targets_with_http_inspector,
+    analyze_discovery_targets_with_http_inspector_at,
+    analyze_discovery_targets_with_page_inspector,
+    analyze_discovery_targets_with_page_inspector_at,
+};
+pub use source_discovery_report::{
+    build_discovery_report, build_discovery_report_at, render_discovery_markdown,
+};
 pub use source_fingerprints::{
     build_report as build_source_fingerprints_report, build_requirement_fingerprint_entry,
     build_source_change_classification_report, compare_fingerprints,
     get_requirement_fingerprint_compare_key, run_build_source_fingerprints,
 };
+pub use source_pipeline_trigger_fixtures::analyze_discovery_owner_with_page_inspector;
 pub use source_pipeline_validation::{
     DerivedOptionAliasTitle, SourcePipelineArtifactAlignmentResult,
     SourcePipelineEligiblePromotionChecks, SourcePipelineJsonReports,

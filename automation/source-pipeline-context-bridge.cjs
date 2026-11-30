@@ -14,6 +14,10 @@ require(tsNodePath).register({
 });
 
 const sourceModule = require(path.join(sourceRoot, "constants/transfer-planner-source"));
+const { TRANSFER_PLANNER_BOOTSTRAP_ALL_MAJOR_PLANS } = require(path.join(
+  sourceRoot,
+  "constants/transfer-planner-source/bootstrap.generated"
+));
 const { TRANSFER_PLANNER_PRIMARY_PROMOTIONS } = require(path.join(
   sourceRoot,
   "constants/transfer-planner-source/primary-source-promotions.generated"
@@ -30,23 +34,9 @@ const { TRANSFER_PLANNER_MANUAL_LINK_OVERRIDES } = require(path.join(
   sourceRoot,
   "constants/transfer-planner-source/manual-source-link-overrides.data"
 ));
-const {
-  buildTransferPlannerOwnerId,
-  normalizeTransferPlannerOwnerId,
-} = require(path.join(
+const { buildTransferPlannerOwnerId } = require(path.join(
   sourceRoot,
   "constants/transfer-planner-source/pathway-id-normalization"
-));
-const {
-  isSuspiciousStructuralPathwayId,
-  isSuspiciousStructuralPathwayLabel,
-} = require(path.join(
-  sourceRoot,
-  "constants/transfer-planner-source/pathway-materialization"
-));
-const { getParseablePrimaryEntries } = require(path.join(
-  sourceRoot,
-  "scripts/planner/parse-transfer-planner-requirement-sources.cjs"
 ));
 const { getTransferPlannerStudentRuntimeAliasCoverage } = require(path.join(
   sourceRoot,
@@ -95,45 +85,14 @@ function collectRuntimePathwayRecords(plans) {
   });
 }
 
-function collectSuspiciousPathwayOwnerKeys(pathways) {
-  return pathways
-    .filter((entry) =>
-      isSuspiciousStructuralPathwayId(entry?.pathwayId) ||
-      isSuspiciousStructuralPathwayLabel(entry?.label)
-    )
-    .map((entry) =>
-      normalizeTransferPlannerOwnerId(entry.id, entry.planId, entry.pathwayId)
-    );
-}
-
 function main() {
   const input = readInput();
   const manifest = sourceModule.TRANSFER_PLANNER_MANIFEST_REGISTRY ?? [];
   const plans = sourceModule.TRANSFER_PLANNER_GENERATED_MAJOR_PLANS ?? [];
   const pathways = sourceModule.TRANSFER_PLANNER_MAJOR_PATHWAY_REGISTRY ?? [];
-  const parseableParserTypes = new Set([
-    "html-degree-page",
-    "html-curriculum-page",
-    "html-overview-page",
-    "catalog-page",
-    "generic-html",
-    "pdf-degree-sheet",
-    "pdf-worksheet",
-    "generic-pdf",
-  ]);
-  const parseablePrimaryManifest = manifest.filter(
-    (entry) =>
-      (entry.ownerType === "major" || entry.ownerType === "pathway") &&
-      entry.campusId &&
-      entry.campusId !== "grc" &&
-      entry.isPrimaryDegreeRequirementsLink &&
-      parseableParserTypes.has(entry.parserType)
-  );
-
-  process.stdout.write(JSON.stringify({
+  const output = {
     canonicalPrimaryManifest: manifest,
-    parseablePrimaryManifest,
-    parseableRequirementSourceEntries: getParseablePrimaryEntries(),
+    bootstrapPlanTitles: (TRANSFER_PLANNER_BOOTSTRAP_ALL_MAJOR_PLANS ?? []).map(({ id, title }) => ({ id, title })),
     promotions: TRANSFER_PLANNER_PRIMARY_PROMOTIONS ?? [],
     generatedParsedBlocks: TRANSFER_PLANNER_PARSED_REQUIREMENT_BLOCKS ?? [],
     generatedRequirementFingerprints: TRANSFER_PLANNER_REQUIREMENT_FINGERPRINTS ?? [],
@@ -142,8 +101,16 @@ function main() {
     manualOverrides: TRANSFER_PLANNER_MANUAL_LINK_OVERRIDES ?? [],
     runtimeAliasCoveredOwnerIds: collectRuntimeAliasOwnerIds(input),
     runtimePathwayRecords: collectRuntimePathwayRecords(plans),
-    structurallySuspiciousOwnerKeys: collectSuspiciousPathwayOwnerKeys(pathways),
-  }));
+  };
+  // The ignored Rust integration test opts into the CJS oracle for parity; production defaults to Rust selection.
+  if (input.includeCjsParseableEntries === true) {
+    const { getParseablePrimaryEntries } = require(path.join(
+      sourceRoot,
+      "scripts/planner/parse-transfer-planner-requirement-sources.cjs"
+    ));
+    output.parseableRequirementSourceEntries = getParseablePrimaryEntries();
+  }
+  process.stdout.write(JSON.stringify(output));
 }
 
 try {

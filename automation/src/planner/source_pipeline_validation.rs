@@ -206,37 +206,54 @@ pub fn build_registry_parser_alignment_result(
         "registry-parser-alignment",
         "Canonical parseable requirement sources align with parser input and parser output",
         || {
-            if canonical_parseable_source_key_count.saturating_sub(missing_current.len())
-                != canonical_parseable_source_key_count
-            {
+            let covered_unique_source_count =
+                canonical_parseable_source_key_count as i64 - missing_current.len() as i64;
+            if covered_unique_source_count != canonical_parseable_source_key_count as i64 {
                 let missing = missing_current
                     .iter()
                     .map(build_manifest_parse_key)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(format!(
+                let message = format!(
                     "Parse report should cover every canonical parseable source owner/url, allowing canonicalized duplicate owner/source blocks: {missing}"
+                );
+                let actual = Value::from(covered_unique_source_count);
+                let expected = Value::from(canonical_parseable_source_key_count as i64);
+                return Err(js_strict_assertion_error(
+                    &message,
+                    Some(&actual),
+                    Some(&expected),
                 ));
             }
             if !missing_current.is_empty() {
-                let missing = missing_current
+                let missing_keys = missing_current
                     .iter()
-                    .map(build_manifest_parse_key)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(format!(
-                    "Current parseable registry source(s) missing parser coverage: {missing}"
-                ));
+                    .map(|entry| Some(Value::String(build_manifest_parse_key(entry))))
+                    .collect::<Vec<_>>();
+                let message = format!(
+                    "Current parseable registry source(s) missing parser coverage: {}",
+                    missing_keys
+                        .iter()
+                        .filter_map(|key| key.as_ref().map(super::publish_readiness::js_string))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                return Err(js_deep_array_assertion_error(&message, &missing_keys, &[]));
             }
             if !missing_generated.is_empty() {
-                let missing = missing_generated
+                let missing_keys = missing_generated
                     .iter()
-                    .map(build_manifest_parse_key)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(format!(
-                    "Generated parsed-source registry missing parser coverage: {missing}"
-                ));
+                    .map(|entry| Some(Value::String(build_manifest_parse_key(entry))))
+                    .collect::<Vec<_>>();
+                let message = format!(
+                    "Generated parsed-source registry missing parser coverage: {}",
+                    missing_keys
+                        .iter()
+                        .filter_map(|key| key.as_ref().map(super::publish_readiness::js_string))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                return Err(js_deep_array_assertion_error(&message, &missing_keys, &[]));
             }
             Ok(Value::Array(vec![
                 Value::String(format!(
@@ -369,11 +386,11 @@ pub fn build_artifact_alignment_checks(
         compare_string_sets(&parsed_ids, &fingerprint_ids);
     let missing_promoted_owner_ids = missing_promoted_parsed
         .iter()
-        .map(|entry| js_property_string(entry.get("ownerId")))
+        .map(|entry| entry.get("ownerId").cloned())
         .collect::<Vec<_>>();
     let missing_fingerprint_owner_ids = missing_promoted_fingerprints
         .iter()
-        .map(|entry| js_property_string(entry.get("ownerId")))
+        .map(|entry| entry.get("ownerId").cloned())
         .collect::<Vec<_>>();
     let promoted_target_plan_ids = missing_promoted_parsed
         .iter()
@@ -389,30 +406,33 @@ pub fn build_artifact_alignment_checks(
     let promoted_owner_coverage_repair = json!({
         "needed": !missing_promoted_parsed.is_empty() || !missing_promoted_fingerprints.is_empty(),
         "targetPlanIds": unique_locale_sorted(promoted_target_plan_ids),
-        "missingParsedOwnerIds": sort_js_default(missing_promoted_owner_ids),
-        "missingFingerprintOwnerIds": sort_js_default(missing_fingerprint_owner_ids),
+        "missingParsedOwnerIds": sort_js_default_values(missing_promoted_owner_ids),
+        "missingFingerprintOwnerIds": sort_js_default_values(missing_fingerprint_owner_ids),
     });
     let total_fingerprints = fingerprint_report.get("totalRequirementSourceFingerprints");
     let total_parsed_owners = parse_report.get("totalOwners");
     let fingerprint_alignment_repair = json!({
-        "needed": total_fingerprints != total_parsed_owners
+        "needed": !js_strict_value_equal(total_fingerprints, total_parsed_owners)
             || !parsed_only_owner_ids.is_empty()
             || !fingerprint_only_owner_ids.is_empty(),
         "parsedOnlyOwnerIds": parsed_only_owner_ids,
         "fingerprintOnlyOwnerIds": fingerprint_only_owner_ids,
     });
 
-    let report_count_matches = promotion_report.get("totalPromotions")
-        == Some(&Value::Number((promotions.len() as u64).into()));
+    let expected_promotion_count = Value::from(promotions.len() as u64);
+    let report_promotion_count = promotion_report.get("totalPromotions");
+    let report_count_matches =
+        js_strict_value_equal(report_promotion_count, Some(&expected_promotion_count));
     let promotion_count_check = run_source_pipeline_check(
         "promotion-report-matches-generated-registry",
         "Generated promotion registry matches the promotion report",
         || {
             if !report_count_matches {
-                return Err(
-                    "Promotion report count should match the generated promotion registry."
-                        .to_string(),
-                );
+                return Err(js_strict_assertion_error(
+                    "Promotion report count should match the generated promotion registry.",
+                    report_promotion_count,
+                    Some(&expected_promotion_count),
+                ));
             }
             Ok(Value::String(format!(
                 "Promoted owners: {}",
@@ -425,36 +445,54 @@ pub fn build_artifact_alignment_checks(
         "Promoted owners appear in parser output and requirement fingerprints",
         || {
             if !failed_promoted_sources.is_empty() {
-                return Err(format!(
+                let failed_key_strings = failed_promoted_sources
+                    .iter()
+                    .map(|entry| build_manifest_parse_key(entry))
+                    .collect::<Vec<_>>();
+                let failed_keys = failed_key_strings
+                    .iter()
+                    .cloned()
+                    .map(|key| Some(Value::String(key)))
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Promoted primary sources must parse successfully: {}",
-                    failed_promoted_sources
+                    failed_key_strings
                         .iter()
                         .take(12)
-                        .map(build_manifest_parse_key)
+                        .cloned()
                         .collect::<Vec<_>>()
                         .join(", ")
-                ));
+                );
+                return Err(js_deep_array_assertion_error(&message, &failed_keys, &[]));
             }
             if !missing_promoted_parsed.is_empty() {
-                return Err(format!(
+                let missing_owner_ids = missing_promoted_parsed
+                    .iter()
+                    .map(|entry| entry.get("ownerId").cloned())
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Promoted owners missing parsed blocks: {}",
-                    missing_promoted_parsed
-                        .iter()
-                        .take(12)
-                        .map(|entry| js_property_string(entry.get("ownerId")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    js_join_property_values(missing_promoted_parsed.iter(), "ownerId", 12)
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &missing_owner_ids,
+                    &[],
                 ));
             }
             if !missing_promoted_fingerprints.is_empty() {
-                return Err(format!(
+                let missing_owner_ids = missing_promoted_fingerprints
+                    .iter()
+                    .map(|entry| entry.get("ownerId").cloned())
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Promoted owners missing requirement fingerprints: {}",
-                    missing_promoted_fingerprints
-                        .iter()
-                        .take(12)
-                        .map(|entry| js_property_string(entry.get("ownerId")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    js_join_property_values(missing_promoted_fingerprints.iter(), "ownerId", 12)
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &missing_owner_ids,
+                    &[],
                 ));
             }
             Ok(Value::String(format!(
@@ -469,15 +507,25 @@ pub fn build_artifact_alignment_checks(
         || {
             let failed = find_failed_parseable_requirement_sources(parseable_entries, parse_owners);
             if !failed.is_empty() {
-                return Err(format!(
+                let failed_key_strings = failed
+                    .iter()
+                    .map(|entry| build_manifest_parse_key(entry))
+                    .collect::<Vec<_>>();
+                let failed_keys = failed_key_strings
+                    .iter()
+                    .cloned()
+                    .map(|key| Some(Value::String(key)))
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Canonical requirement sources must parse successfully: {}",
-                    failed
+                    failed_key_strings
                         .iter()
                         .take(12)
-                        .map(build_manifest_parse_key)
+                        .cloned()
                         .collect::<Vec<_>>()
                         .join(", ")
-                ));
+                );
+                return Err(js_deep_array_assertion_error(&message, &failed_keys, &[]));
             }
             Ok(Value::String(format!(
                 "Canonical parseable sources verified: {}",
@@ -489,16 +537,23 @@ pub fn build_artifact_alignment_checks(
         "fingerprint-alignment",
         "Requirement fingerprint coverage stays aligned with parsed requirement owners",
         || {
-            if total_fingerprints != total_parsed_owners {
-                return Err(
-                    "Requirement fingerprint count should match parsed owner count.".to_string(),
-                );
+            if !js_strict_value_equal(total_fingerprints, total_parsed_owners) {
+                return Err(js_strict_assertion_error(
+                    "Requirement fingerprint count should match parsed owner count.",
+                    total_fingerprints,
+                    total_parsed_owners,
+                ));
             }
             if !parsed_only_owner_ids.is_empty() || !fingerprint_only_owner_ids.is_empty() {
-                return Err(format!(
+                let message = format!(
                     "Requirement fingerprint owner mismatch. parsed-only={} fingerprint-only={}",
                     parsed_only_owner_ids.join(", "),
                     fingerprint_only_owner_ids.join(", ")
+                );
+                return Err(js_deep_set_diff_assertion_error(
+                    &message,
+                    &parsed_only_owner_ids,
+                    &fingerprint_only_owner_ids,
                 ));
             }
             Ok(Value::Array(vec![
@@ -558,10 +613,15 @@ pub fn build_review_and_promotion_checks(
         "Missing-primary review queue and source-gap report point at the same unresolved owners",
         || {
             if !review_only.is_empty() || !source_gap_only.is_empty() {
-                return Err(format!(
+                let message = format!(
                     "Review/source-gap mismatch. review-only={} source-gap-only={}",
                     review_only.join(", "),
                     source_gap_only.join(", ")
+                );
+                return Err(js_deep_set_diff_assertion_error(
+                    &message,
+                    &review_only,
+                    &source_gap_only,
                 ));
             }
             Ok(Value::String(format!(
@@ -581,17 +641,22 @@ pub fn build_review_and_promotion_checks(
     let mut gap_intersection = Vec::new();
     for promotion in promotions {
         let owner_key = js_property_string(promotion.get("ownerKey"));
+        let promoted_owner_id = js_truthy_string(promotion.get("ownerId"));
         if review_owner_keys.contains(&owner_key) {
             let owner = value_array(discovery_report.get("weakExistingOwners"))
                 .iter()
                 .chain(value_array(discovery_report.get("owners")))
                 .find(|owner| build_owner_key(owner) == owner_key);
             if !owner.is_some_and(current_primary_cannot_create_schedulable_rows) {
-                review_intersection.push(js_property_string(promotion.get("ownerId")));
+                if let Some(owner_id) = &promoted_owner_id {
+                    review_intersection.push(owner_id.clone());
+                }
             }
         }
         if source_gap_owner_keys.contains(&owner_key) {
-            gap_intersection.push(js_property_string(promotion.get("ownerId")));
+            if let Some(owner_id) = promoted_owner_id {
+                gap_intersection.push(owner_id);
+            }
         }
     }
     let review_intersection = unique_locale_sorted(review_intersection);
@@ -601,26 +666,39 @@ pub fn build_review_and_promotion_checks(
         "Auto-promoted owners are materialized in the canonical primary-source registry",
         || {
             if !missing_canonical_primary.is_empty() {
-                return Err(format!(
+                let missing_owner_ids = missing_canonical_primary
+                    .iter()
+                    .map(|entry| entry.get("ownerId").cloned())
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Promoted owners missing canonical primary entries: {}",
-                    missing_canonical_primary
-                        .iter()
-                        .map(|entry| js_property_string(entry.get("ownerId")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    js_join_property_values(
+                        missing_canonical_primary.iter().copied(),
+                        "ownerId",
+                        12
+                    )
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &missing_owner_ids,
+                    &[],
                 ));
             }
             if !review_intersection.is_empty() {
-                return Err(format!(
+                let owner_ids = js_string_array_values(&review_intersection);
+                let message = format!(
                     "Promoted owners should not remain in the review queue: {}",
                     review_intersection.join(", ")
-                ));
+                );
+                return Err(js_deep_array_assertion_error(&message, &owner_ids, &[]));
             }
             if !gap_intersection.is_empty() {
-                return Err(format!(
+                let owner_ids = js_string_array_values(&gap_intersection);
+                let message = format!(
                     "Promoted owners should not remain hidden as source gaps: {}",
                     gap_intersection.join(", ")
-                ));
+                );
+                return Err(js_deep_array_assertion_error(&message, &owner_ids, &[]));
             }
             Ok(Value::Array(vec![
                 Value::String(format!("Promoted owners: {}", promotions.len())),
@@ -663,8 +741,14 @@ pub fn build_discovery_partition_check(
         || {
             let partitioned_count =
                 eligible_count + missing_primary_review_owner_keys.len() + blocked_count;
-            if partitioned_count != validation_scoped_source_gap_discovery_owner_keys.len() {
-                return Err("Discovery owner count should equal eligible auto-promotions plus review-queue owners plus explicitly blocked auto-promotions.".to_string());
+            let discovery_owner_count = validation_scoped_source_gap_discovery_owner_keys.len();
+            if partitioned_count != discovery_owner_count {
+                let message = "Discovery owner count should equal eligible auto-promotions plus review-queue owners plus explicitly blocked auto-promotions.";
+                return Err(js_strict_assertion_error(
+                    message,
+                    Some(&Value::from(discovery_owner_count as u64)),
+                    Some(&Value::from(partitioned_count as u64)),
+                ));
             }
             Ok(Value::Array(vec![
                 Value::String(format!(
@@ -723,14 +807,18 @@ pub fn build_eligible_promotion_checks(
                 })
                 .collect::<Vec<_>>();
             if !missing_promotions.is_empty() {
-                return Err(format!(
+                let missing_owner_ids = missing_promotions
+                    .iter()
+                    .map(|owner| owner.get("ownerId").cloned())
+                    .collect::<Vec<_>>();
+                let message = format!(
                     "Missing promoted owners: {}",
-                    missing_promotions
-                        .iter()
-                        .take(12)
-                        .map(|owner| js_property_string(owner.get("ownerId")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    js_join_property_values(missing_promotions.iter().copied(), "ownerId", 12)
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &missing_owner_ids,
+                    &[],
                 ));
             }
             Ok(Value::String(format!(
@@ -742,27 +830,37 @@ pub fn build_eligible_promotion_checks(
     let lingering_review_owners = eligible_auto_promotion_owners
         .iter()
         .filter(|owner| review_owner_keys.contains(&js_property_string(owner.get("ownerKey"))))
-        .map(|owner| js_property_string(owner.get("ownerId")))
+        .map(|owner| owner.get("ownerId").cloned())
         .collect::<Vec<_>>();
     let lingering_gap_owners = eligible_auto_promotion_owners
         .iter()
         .filter(|owner| source_gap_owner_keys.contains(&js_property_string(owner.get("ownerKey"))))
-        .map(|owner| js_property_string(owner.get("ownerId")))
+        .map(|owner| owner.get("ownerId").cloned())
         .collect::<Vec<_>>();
     let eligible_promotions_cleared_check = run_source_pipeline_check(
         "eligible-promotions-cleared-from-review-and-gap-reports",
         "Eligible auto-promotions are fully cleared from the review queue and source-gap report",
         || {
             if !lingering_review_owners.is_empty() {
-                return Err(format!(
+                let message = format!(
                     "Eligible auto-promotions still in review queue: {}",
-                    lingering_review_owners.join(", ")
+                    js_join_array_values(&lingering_review_owners)
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &lingering_review_owners,
+                    &[],
                 ));
             }
             if !lingering_gap_owners.is_empty() {
-                return Err(format!(
+                let message = format!(
                     "Eligible auto-promotions still in source-gap report: {}",
-                    lingering_gap_owners.join(", ")
+                    js_join_array_values(&lingering_gap_owners)
+                );
+                return Err(js_deep_array_assertion_error(
+                    &message,
+                    &lingering_gap_owners,
+                    &[],
                 ));
             }
             Ok(Value::String(format!(
@@ -818,6 +916,239 @@ fn get_plan_id_from_owner_id(owner_id: Option<&Value>) -> Option<String> {
 fn sort_js_default(mut values: Vec<String>) -> Vec<String> {
     values.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     values
+}
+
+fn sort_js_default_values(mut values: Vec<Option<Value>>) -> Vec<Value> {
+    values.sort_by(|left, right| match (left, right) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(left), Some(right)) => super::publish_readiness::js_string(left)
+            .encode_utf16()
+            .cmp(super::publish_readiness::js_string(right).encode_utf16()),
+    });
+    values
+        .into_iter()
+        .map(|value| value.unwrap_or(Value::Null))
+        .collect()
+}
+
+fn js_string_array_values(values: &[String]) -> Vec<Option<Value>> {
+    values
+        .iter()
+        .cloned()
+        .map(|value| Some(Value::String(value)))
+        .collect()
+}
+
+fn js_join_array_values(values: &[Option<Value>]) -> String {
+    values
+        .iter()
+        .map(|value| match value {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => super::publish_readiness::js_string(value),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn js_join_property_values<'a>(
+    entries: impl IntoIterator<Item = &'a Value>,
+    property: &str,
+    limit: usize,
+) -> String {
+    entries
+        .into_iter()
+        .take(limit)
+        .map(|entry| match entry.get(property) {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => super::publish_readiness::js_string(value),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn js_strict_value_equal(left: Option<&Value>, right: Option<&Value>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(Value::Null), Some(Value::Null)) => true,
+        (Some(Value::Bool(left)), Some(Value::Bool(right))) => left == right,
+        (Some(Value::String(left)), Some(Value::String(right))) => left == right,
+        (Some(Value::Number(left)), Some(Value::Number(right))) => {
+            matches!((left.as_f64(), right.as_f64()), (Some(left), Some(right)) if left == right && (left != 0.0 || left.is_sign_negative() == right.is_sign_negative()))
+        }
+        // JSON objects and arrays are distinct references after separate report parsing.
+        _ => false,
+    }
+}
+
+fn js_assert_value_repr(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Bool(value)) => value.to_string(),
+        Some(Value::Number(value))
+            if value
+                .as_f64()
+                .is_some_and(|number| number == 0.0 && number.is_sign_negative()) =>
+        {
+            "-0".to_string()
+        }
+        Some(Value::Number(value)) => super::requirement_shape::js_number_to_string(value),
+        Some(Value::String(value)) => {
+            let quote = if !value.contains('\'') {
+                '\''
+            } else if !value.contains('"') {
+                '"'
+            } else {
+                '\''
+            };
+            let mut rendered = String::with_capacity(value.len() + 2);
+            rendered.push(quote);
+            for character in value.chars() {
+                match character {
+                    '\\' => rendered.push_str("\\\\"),
+                    '\n' => rendered.push_str("\\n"),
+                    '\r' => rendered.push_str("\\r"),
+                    '\t' => rendered.push_str("\\t"),
+                    character if character == quote => {
+                        rendered.push('\\');
+                        rendered.push(character);
+                    }
+                    character => rendered.push(character),
+                }
+            }
+            rendered.push(quote);
+            rendered
+        }
+        Some(value @ (Value::Array(_) | Value::Object(_))) => {
+            serde_json::to_string(value).unwrap_or_else(|_| "[Circular]".to_string())
+        }
+    }
+}
+
+fn js_strict_assertion_error(
+    message: &str,
+    actual: Option<&Value>,
+    expected: Option<&Value>,
+) -> String {
+    let zero_sign_mismatch = match (actual, expected) {
+        (Some(Value::Number(actual)), Some(Value::Number(expected))) => {
+            match (actual.as_f64(), expected.as_f64()) {
+                (Some(actual), Some(expected)) => {
+                    actual == 0.0
+                        && expected == 0.0
+                        && actual.is_sign_negative() != expected.is_sign_negative()
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if zero_sign_mismatch {
+        return format!(
+            "{message}\n+ actual - expected\n\n+ {}\n- {}\n",
+            js_assert_value_repr(actual),
+            js_assert_value_repr(expected)
+        );
+    }
+    format!(
+        "{message}\n\n{} !== {}\n",
+        js_assert_value_repr(actual),
+        js_assert_value_repr(expected)
+    )
+}
+
+fn js_assert_array_diff_lines(sign: char, values: &[Option<Value>]) -> Vec<String> {
+    if values.is_empty() {
+        return vec![format!("{sign} []")];
+    }
+    let mut lines = vec![format!("{sign} [")];
+    for (index, value) in values.iter().enumerate() {
+        let comma = if index + 1 == values.len() { "" } else { "," };
+        lines.push(format!(
+            "{sign}   {}{comma}",
+            js_assert_value_repr(value.as_ref())
+        ));
+    }
+    lines.push(format!("{sign} ]"));
+    lines
+}
+
+fn js_deep_array_assertion_error(
+    message: &str,
+    actual: &[Option<Value>],
+    expected: &[Option<Value>],
+) -> String {
+    let mut lines = vec![
+        message.to_string(),
+        "+ actual - expected".to_string(),
+        String::new(),
+    ];
+    lines.extend(js_assert_array_diff_lines('+', actual));
+    lines.extend(js_assert_array_diff_lines('-', expected));
+    format!("{}\n", lines.join("\n"))
+}
+
+fn js_deep_set_diff_assertion_error(
+    message: &str,
+    left_only: &[String],
+    right_only: &[String],
+) -> String {
+    let mut lines = vec![
+        message.to_string(),
+        "+ actual - expected".to_string(),
+        String::new(),
+        "  {".to_string(),
+    ];
+    match (left_only.is_empty(), right_only.is_empty()) {
+        (false, false) => {
+            append_actual_set_diff_property_lines(&mut lines, "leftOnly", left_only, false);
+            append_actual_set_diff_property_lines(&mut lines, "rightOnly", right_only, true);
+            append_expected_set_diff_property_lines(&mut lines, "leftOnly", false);
+            append_expected_set_diff_property_lines(&mut lines, "rightOnly", true);
+        }
+        (false, true) => {
+            append_actual_set_diff_property_lines(&mut lines, "leftOnly", left_only, false);
+            append_expected_set_diff_property_lines(&mut lines, "leftOnly", false);
+            lines.push("    rightOnly: []".to_string());
+        }
+        (true, false) => {
+            lines.push("    leftOnly: [],".to_string());
+            append_actual_set_diff_property_lines(&mut lines, "rightOnly", right_only, true);
+            append_expected_set_diff_property_lines(&mut lines, "rightOnly", true);
+        }
+        (true, true) => unreachable!("equal set diffs do not produce assertion failures"),
+    }
+    lines.push("  }".to_string());
+    format!("{}\n", lines.join("\n"))
+}
+
+fn append_actual_set_diff_property_lines(
+    lines: &mut Vec<String>,
+    property: &str,
+    values: &[String],
+    last_property: bool,
+) {
+    let comma = if last_property { "" } else { "," };
+    lines.push(format!("+   {property}: ["));
+    for (index, value) in values.iter().enumerate() {
+        let value_comma = if index + 1 == values.len() { "" } else { "," };
+        lines.push(format!(
+            "+     {}{value_comma}",
+            js_assert_value_repr(Some(&Value::String(value.clone())))
+        ));
+    }
+    lines.push(format!("+   ]{comma}"));
+}
+
+fn append_expected_set_diff_property_lines(
+    lines: &mut Vec<String>,
+    property: &str,
+    last_property: bool,
+) {
+    let comma = if last_property { "" } else { "," };
+    lines.push(format!("-   {property}: []{comma}"));
 }
 
 pub fn run_source_pipeline_check<F>(
@@ -983,8 +1314,17 @@ fn read_source_pipeline_json_report(
     label: &str,
 ) -> Result<Value, String> {
     let path = source_root.join(".tmp").join("reports").join(file_name);
-    let contents =
-        fs::read_to_string(&path).map_err(|_| format!("Missing {label} at {}", path.display()))?;
+    if !path.exists() {
+        return Err(format!("Missing {label} at {}", path.display()));
+    }
+    // Match Node's stable readFileSync error for an existing directory.
+    if path.is_dir() {
+        return Err("EISDIR: illegal operation on a directory, read".to_string());
+    }
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("Could not read {label} at {}: {error}", path.display()))?;
+    // Node's readFileSync(path, "utf8") replaces malformed UTF-8 rather than rejecting it.
+    let contents = String::from_utf8_lossy(&bytes);
     serde_json::from_str(&contents)
         .map_err(|error| format!("Could not decode {label} at {}: {error}", path.display()))
 }
@@ -1083,6 +1423,7 @@ fn load_source_pipeline_canonical_context(
     source_root: &Path,
     discovery_report: &Value,
     review_queue: &Value,
+    include_cjs_parseable_entries: bool,
 ) -> Result<Value, String> {
     let bridge_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("source-pipeline-context-bridge.cjs");
@@ -1097,6 +1438,7 @@ fn load_source_pipeline_canonical_context(
     let bridge_input = serde_json::to_vec(&json!({
         "discoveryReport": discovery_report,
         "reviewQueue": review_queue,
+        "includeCjsParseableEntries": include_cjs_parseable_entries,
     }))
     .map_err(|error| format!("could not encode canonical planner bridge input: {error}"))?;
     child
@@ -1120,6 +1462,40 @@ fn load_source_pipeline_canonical_context(
         .map_err(|error| format!("could not decode canonical planner data bridge output: {error}"))
 }
 
+fn build_rust_parseable_entries_from_canonical_context(
+    canonical: &Value,
+) -> Result<Vec<Value>, String> {
+    let manifest = canonical
+        .get("canonicalPrimaryManifest")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            "canonical planner data bridge omitted canonicalPrimaryManifest".to_string()
+        })?;
+    let bootstrap_plans = canonical
+        .get("bootstrapPlanTitles")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "canonical planner data bridge omitted bootstrapPlanTitles".to_string())?;
+    let mut bootstrap_plan_titles = HashMap::with_capacity(bootstrap_plans.len());
+    for (index, plan) in bootstrap_plans.iter().enumerate() {
+        let id = plan.get("id").and_then(Value::as_str).ok_or_else(|| {
+            format!(
+                "canonical planner data bridge bootstrapPlanTitles[{index}].id must be a string"
+            )
+        })?;
+        let title = plan.get("title").and_then(Value::as_str).ok_or_else(|| {
+            format!(
+                "canonical planner data bridge bootstrapPlanTitles[{index}].title must be a string"
+            )
+        })?;
+        bootstrap_plan_titles.insert(id.to_string(), title.to_string());
+    }
+    Ok(build_parseable_requirement_source_manifest_entries(
+        manifest,
+        &bootstrap_plan_titles,
+        &CourseCodeParser::default(),
+    ))
+}
+
 /// Build the deterministic core from a JSON-compatible fixture/context. This creates no files;
 /// callers can compare its report against the still-authoritative CJS validator.
 pub fn build_source_pipeline_core_execution_from_json(
@@ -1140,10 +1516,21 @@ pub fn build_source_pipeline_core_execution_from_json(
         let source_root = Path::new(source_root);
         let reports = load_source_pipeline_json_reports(source_root)?;
         let canonical = if load_canonical_registry {
+            let canonical_source_root = input
+                .get("canonicalSourceRoot")
+                .map(|value| {
+                    value.as_str().ok_or_else(|| {
+                        "source-pipeline input canonicalSourceRoot must be a string".to_string()
+                    })
+                })
+                .transpose()?
+                .map(Path::new)
+                .unwrap_or(source_root);
             Some(load_source_pipeline_canonical_context(
-                source_root,
+                canonical_source_root,
                 &reports.discovery_report,
                 &reports.review_queue,
+                false,
             )?)
         } else {
             None
@@ -1164,10 +1551,26 @@ pub fn build_source_pipeline_core_execution_from_json(
             reports.source_fingerprint_report,
         );
         if let Some(canonical) = canonical {
+            let parseable_requirement_source_entries =
+                build_rust_parseable_entries_from_canonical_context(&canonical)?;
+            let canonical_primary_manifest = canonical
+                .get("canonicalPrimaryManifest")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    "canonical planner data bridge omitted canonicalPrimaryManifest".to_string()
+                })?;
+            let parseable_primary_manifest =
+                build_parseable_primary_manifest_entries(canonical_primary_manifest);
+            let active_pathways = canonical
+                .get("activePathways")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    "canonical planner data bridge omitted activePathways".to_string()
+                })?;
+            let structurally_suspicious_owner_keys =
+                build_structurally_suspicious_pathway_owner_keys(active_pathways);
             for key in [
                 "canonicalPrimaryManifest",
-                "parseablePrimaryManifest",
-                "parseableRequirementSourceEntries",
                 "promotions",
                 "generatedParsedBlocks",
                 "generatedRequirementFingerprints",
@@ -1176,13 +1579,29 @@ pub fn build_source_pipeline_core_execution_from_json(
                 "manualOverrides",
                 "runtimeAliasCoveredOwnerIds",
                 "runtimePathwayRecords",
-                "structurallySuspiciousOwnerKeys",
             ] {
                 let value = canonical
                     .get(key)
                     .ok_or_else(|| format!("canonical planner data bridge omitted {key}"))?;
                 object.insert(key.to_string(), value.clone());
             }
+            object.insert(
+                "structurallySuspiciousOwnerKeys".to_string(),
+                Value::Array(
+                    sort_js_default(structurally_suspicious_owner_keys.into_iter().collect())
+                        .into_iter()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
+            object.insert(
+                "parseablePrimaryManifest".to_string(),
+                Value::Array(parseable_primary_manifest),
+            );
+            object.insert(
+                "parseableRequirementSourceEntries".to_string(),
+                Value::Array(parseable_requirement_source_entries),
+            );
         }
         Some(source_root)
     } else {
@@ -1262,9 +1681,9 @@ pub fn build_source_pipeline_core_execution_from_json(
     )
 }
 
-/// Run the ten deterministic report checks from already-loaded canonical inputs. Source loading
-/// and external replacement-discovery fixtures remain separate so this function cannot write
-/// generated files or silently substitute partial registry data.
+/// Run deterministic report checks from already-loaded canonical inputs, then append the ordered
+/// mock discovery fixtures. The fixtures use explicit local pages and do not download sources or
+/// write generated reports.
 pub fn build_source_pipeline_core_execution(
     input: SourcePipelineValidationInput<'_>,
     generated_at: impl Into<String>,
@@ -1644,6 +2063,34 @@ pub fn normalize_requirement_source_url_for_coverage(value: Option<&Value>) -> S
         .unwrap_or(normalized)
 }
 
+fn cjs_locale_collation_key(value: &str) -> (Vec<u32>, Vec<u8>) {
+    const ASCII_PUNCTUATION_ORDER: &str = "\t\n _-,;:!?.'\"()[]{}@*/&#%`^+<=>|~$";
+    let mut primary = Vec::new();
+    let mut case = Vec::new();
+    for character in value.chars() {
+        let lowercase = character.to_lowercase().next().unwrap_or(character);
+        let primary_weight = if let Some(rank) = ASCII_PUNCTUATION_ORDER
+            .chars()
+            .position(|candidate| candidate == character)
+        {
+            rank as u32
+        } else if lowercase.is_ascii_digit() {
+            ASCII_PUNCTUATION_ORDER.len() as u32 + lowercase as u32 - '0' as u32
+        } else if lowercase.is_ascii_alphabetic() {
+            ASCII_PUNCTUATION_ORDER.len() as u32 + 10 + lowercase as u32 - 'a' as u32
+        } else {
+            ASCII_PUNCTUATION_ORDER.len() as u32 + 36 + lowercase as u32
+        };
+        primary.push(primary_weight);
+        case.push(u8::from(character.is_ascii_uppercase()));
+    }
+    (primary, case)
+}
+
+fn cjs_locale_compare(left: &str, right: &str) -> Ordering {
+    cjs_locale_collation_key(left).cmp(&cjs_locale_collation_key(right))
+}
+
 pub fn build_parseable_requirement_source_manifest_entries(
     manifest: &[Value],
     bootstrap_plan_titles: &HashMap<String, String>,
@@ -1659,7 +2106,7 @@ pub fn build_parseable_requirement_source_manifest_entries(
     let parseable = preselect_parseable_manifest_entries(&specialized, None);
     let mut entries = exclude_unhashed_primary_manifest_duplicates(&parseable);
     entries.sort_by(|left, right| {
-        locale_like_compare(
+        cjs_locale_compare(
             &super::publish_readiness::js_string_nullish(left.get("ownerTitle")),
             &super::publish_readiness::js_string_nullish(right.get("ownerTitle")),
         )
@@ -2482,6 +2929,25 @@ pub fn has_student_runtime_alias_coverage(
         )
 }
 
+pub fn build_structurally_suspicious_pathway_owner_keys(pathways: &[Value]) -> HashSet<String> {
+    pathways
+        .iter()
+        .filter(|entry| {
+            is_suspicious_structural_pathway_id(entry.get("pathwayId"))
+                || super::source_pipeline_structural_patterns::is_suspicious_structural_pathway_label(
+                    &super::publish_readiness::js_string_nullish(entry.get("label")),
+                )
+        })
+        .map(|entry| {
+            normalized_owner_key(
+                entry.get("id"),
+                entry.get("planId"),
+                entry.get("pathwayId"),
+            )
+        })
+        .collect()
+}
+
 fn is_suspicious_structural_pathway_id(value: Option<&Value>) -> bool {
     let value = super::publish_readiness::js_string_nullish(value);
     super::source_pipeline_structural_patterns::is_suspicious_structural_pathway_id(&value)
@@ -2804,7 +3270,7 @@ pub fn get_eligible_auto_promotion_owners(
     }
     let mut owners = by_owner_id.into_values().collect::<Vec<_>>();
     owners.sort_by(|left, right| {
-        locale_like_compare(
+        cjs_locale_compare(
             &js_property_string(left.get("ownerId")),
             &js_property_string(right.get("ownerId")),
         )
@@ -2829,17 +3295,18 @@ pub fn build_primary_manifest_owner_ids(manifest: &[Value]) -> HashSet<String> {
         .collect()
 }
 
-pub fn build_parseable_primary_manifest_owner_ids(manifest: &[Value]) -> HashSet<String> {
-    const PARSEABLE_PARSER_TYPES: &[&str] = &[
-        "html-degree-page",
-        "html-curriculum-page",
-        "html-overview-page",
-        "catalog-page",
-        "generic-html",
-        "pdf-degree-sheet",
-        "pdf-worksheet",
-        "generic-pdf",
-    ];
+const PARSEABLE_PRIMARY_PARSER_TYPES: &[&str] = &[
+    "html-degree-page",
+    "html-curriculum-page",
+    "html-overview-page",
+    "catalog-page",
+    "generic-html",
+    "pdf-degree-sheet",
+    "pdf-worksheet",
+    "generic-pdf",
+];
+
+pub fn build_parseable_primary_manifest_entries(manifest: &[Value]) -> Vec<Value> {
     manifest
         .iter()
         .filter(|entry| {
@@ -2854,8 +3321,17 @@ pub fn build_parseable_primary_manifest_owner_ids(manifest: &[Value]) -> HashSet
                 && entry
                     .get("parserType")
                     .and_then(Value::as_str)
-                    .is_some_and(|parser_type| PARSEABLE_PARSER_TYPES.contains(&parser_type))
+                    .is_some_and(|parser_type| {
+                        PARSEABLE_PRIMARY_PARSER_TYPES.contains(&parser_type)
+                    })
         })
+        .cloned()
+        .collect()
+}
+
+pub fn build_parseable_primary_manifest_owner_ids(manifest: &[Value]) -> HashSet<String> {
+    build_parseable_primary_manifest_entries(manifest)
+        .iter()
         .map(|entry| js_property_string(entry.get("ownerId")))
         .collect()
 }
@@ -3426,16 +3902,10 @@ fn unique_locale_sorted(values: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut unique = values
         .into_iter()
-        .filter(|value| seen.insert(value.clone()))
+        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
         .collect::<Vec<_>>();
-    unique.sort_by(|left, right| locale_like_compare(left, right));
+    unique.sort_by(|left, right| cjs_locale_compare(left, right));
     unique
-}
-
-fn locale_like_compare(left: &str, right: &str) -> Ordering {
-    left.to_lowercase()
-        .cmp(&right.to_lowercase())
-        .then_with(|| left.cmp(right))
 }
 
 fn js_property_string(value: Option<&Value>) -> String {
@@ -3443,6 +3913,12 @@ fn js_property_string(value: Option<&Value>) -> String {
         || "undefined".to_string(),
         super::publish_readiness::js_string,
     )
+}
+
+fn js_truthy_string(value: Option<&Value>) -> Option<String> {
+    value
+        .filter(|value| js_truthy(value))
+        .map(super::publish_readiness::js_string)
 }
 
 fn js_truthy(value: &Value) -> bool {
@@ -3492,6 +3968,19 @@ fn is_ecmascript_whitespace(character: char) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn cjs_validator_check_contract() -> Vec<(String, String)> {
+        let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("source/scripts/planner/verify-transfer-planner-source-pipeline.cjs");
+        let source = fs::read_to_string(source_path).unwrap();
+        Regex::new(r#"run(?:Async)?Check\(\s*"([^"]+)"\s*,\s*"([^"]+)""#)
+            .unwrap()
+            .captures_iter(&source)
+            .map(|capture| (capture[1].to_string(), capture[2].to_string()))
+            .collect()
+    }
 
     #[test]
     fn report_metrics_deduplicate_and_sort_owner_sets_with_nullish_fallbacks() {
@@ -3704,6 +4193,19 @@ mod tests {
         assert_eq!(aligned.review_queue_alignment_check.status, "passed");
         assert_eq!(aligned.promotion_materialization_check.status, "passed");
 
+        let missing_owner_id = build_review_and_promotion_checks(
+            &HashSet::from(["review-key".to_string()]),
+            &HashSet::from(["review-key".to_string()]),
+            &HashSet::from(["review-key".to_string()]),
+            &[json!({"ownerKey": "review-key"})],
+            &HashSet::from(["undefined".to_string()]),
+            &json!({"owners": []}),
+        );
+        assert_eq!(
+            missing_owner_id.promotion_materialization_check.status,
+            "passed"
+        );
+
         let mismatch = build_review_and_promotion_checks(
             &HashSet::from(["review-only".to_string()]),
             &HashSet::from(["plan".to_string()]),
@@ -3713,6 +4215,10 @@ mod tests {
             &discovery,
         );
         assert_eq!(mismatch.review_queue_alignment_check.status, "failed");
+        assert_eq!(
+            mismatch.review_queue_alignment_check.details[0],
+            "Review/source-gap mismatch. review-only=review-only source-gap-only=plan\n+ actual - expected\n\n  {\n+   leftOnly: [\n+     'review-only'\n+   ],\n+   rightOnly: [\n+     'plan'\n+   ]\n-   leftOnly: [],\n-   rightOnly: []\n  }\n"
+        );
         assert!(
             mismatch.promotion_materialization_check.details[0]
                 .contains("remain in the review queue")
@@ -3726,9 +4232,9 @@ mod tests {
             &HashSet::new(),
             &discovery,
         );
-        assert!(
-            missing_registry.promotion_materialization_check.details[0]
-                .contains("missing canonical primary entries")
+        assert_eq!(
+            missing_registry.promotion_materialization_check.details[0],
+            "Promoted owners missing canonical primary entries: plan\n+ actual - expected\n\n+ [\n+   'plan'\n+ ]\n- []\n"
         );
     }
 
@@ -3759,7 +4265,10 @@ mod tests {
 
         let mismatch = build_discovery_partition_check(&scoped, &eligible, &[], &review, &[], 4);
         assert_eq!(mismatch.status, "failed");
-        assert!(mismatch.details[0].contains("Discovery owner count should equal"));
+        assert_eq!(
+            mismatch.details[0],
+            "Discovery owner count should equal eligible auto-promotions plus review-queue owners plus explicitly blocked auto-promotions.\n\n3 !== 2\n"
+        );
     }
 
     #[test]
@@ -3788,6 +4297,18 @@ mod tests {
         assert_eq!(target.eligible_discoveries_promoted_check.status, "passed");
         assert!(target.eligible_discoveries_promoted_check.details[0].contains("Skipped"));
 
+        let missing_owner_id = build_eligible_promotion_checks(
+            None,
+            &[json!({"ownerKey": "missing-owner-id"})],
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            missing_owner_id.eligible_discoveries_promoted_check.details[0],
+            "Missing promoted owners: \n+ actual - expected\n\n+ [\n+   undefined\n+ ]\n- []\n"
+        );
+
         let lingering = build_eligible_promotion_checks(
             None,
             &[owner],
@@ -3799,9 +4320,9 @@ mod tests {
             lingering.eligible_discoveries_promoted_check.status,
             "failed"
         );
-        assert!(
-            lingering.eligible_promotions_cleared_check.details[0]
-                .contains("still in review queue")
+        assert_eq!(
+            lingering.eligible_promotions_cleared_check.details[0],
+            "Eligible auto-promotions still in review queue: plan\n+ actual - expected\n\n+ [\n+   'plan'\n+ ]\n- []\n"
         );
     }
 
@@ -3842,7 +4363,7 @@ mod tests {
         let missing = build_artifact_alignment_checks(
             &json!({"totalPromotions": 1}),
             &[promotion.clone()],
-            &[promotion],
+            &[promotion.clone()],
             &json!({"totalOwners": 0, "owners": []}),
             &json!({"totalRequirementSourceFingerprints": 0}),
             &[],
@@ -3855,6 +4376,118 @@ mod tests {
             json!(["plan"])
         );
         assert_eq!(missing.fingerprint_alignment_repair["needed"], false);
+
+        let count_mismatch = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 0}),
+            std::slice::from_ref(&promotion),
+            std::slice::from_ref(&promotion),
+            &json!({"totalOwners": 1, "owners": [parse_owner.clone()]}),
+            &json!({"totalRequirementSourceFingerprints": "1"}),
+            &[json!({"ownerId": "plan"})],
+        );
+        assert_eq!(
+            count_mismatch.promotion_report_check.details[0],
+            "Promotion report count should match the generated promotion registry.\n\n0 !== 1\n"
+        );
+        assert_eq!(
+            count_mismatch.fingerprint_alignment_check.details[0],
+            "Requirement fingerprint count should match parsed owner count.\n\n'1' !== 1\n"
+        );
+
+        let integer_vs_decimal = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 0}),
+            &[],
+            &[],
+            &json!({"totalOwners": 1, "owners": []}),
+            &json!({"totalRequirementSourceFingerprints": 1.0}),
+            &[],
+        );
+        assert_eq!(
+            integer_vs_decimal.fingerprint_alignment_repair["needed"],
+            false
+        );
+        assert_eq!(
+            integer_vs_decimal.fingerprint_alignment_check.status,
+            "passed"
+        );
+
+        let negative_zero: Value = serde_json::from_str("-0").unwrap();
+        let signed_zero_mismatch = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 0}),
+            &[],
+            &[],
+            &json!({"totalOwners": 0, "owners": []}),
+            &json!({"totalRequirementSourceFingerprints": negative_zero}),
+            &[],
+        );
+        assert_eq!(
+            signed_zero_mismatch.fingerprint_alignment_repair["needed"],
+            true
+        );
+        assert_eq!(
+            signed_zero_mismatch.fingerprint_alignment_check.status,
+            "failed"
+        );
+
+        let structurally_equal_objects = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 0}),
+            &[],
+            &[],
+            &json!({"totalOwners": {"count": 1}, "owners": []}),
+            &json!({"totalRequirementSourceFingerprints": {"count": 1}}),
+            &[],
+        );
+        assert_eq!(
+            structurally_equal_objects.fingerprint_alignment_repair["needed"],
+            true
+        );
+        assert_eq!(
+            structurally_equal_objects
+                .fingerprint_alignment_check
+                .status,
+            "failed"
+        );
+
+        let missing_vs_null_count = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 0}),
+            &[],
+            &[],
+            &json!({"totalOwners": null, "owners": []}),
+            &json!({}),
+            &[],
+        );
+        assert_eq!(
+            missing_vs_null_count.fingerprint_alignment_repair["needed"],
+            true
+        );
+        assert_eq!(
+            missing_vs_null_count.fingerprint_alignment_check.details[0],
+            "Requirement fingerprint count should match parsed owner count.\n\nundefined !== null\n"
+        );
+
+        let nullish_owner_ids = build_artifact_alignment_checks(
+            &json!({"totalPromotions": 2}),
+            &[json!({}), json!({"ownerId": null})],
+            &[],
+            &json!({"totalOwners": 0, "owners": []}),
+            &json!({"totalRequirementSourceFingerprints": 0}),
+            &[],
+        );
+        assert_eq!(
+            nullish_owner_ids.promoted_owner_coverage_repair["missingParsedOwnerIds"],
+            json!([null, null])
+        );
+        assert_eq!(
+            nullish_owner_ids.promoted_owner_coverage_repair["missingFingerprintOwnerIds"],
+            json!([null, null])
+        );
+        let newline = char::from(10).to_string();
+        assert_eq!(
+            nullish_owner_ids.promoted_owners_check.details[0],
+            format!(
+                "Promoted owners missing parsed blocks: , {newline}+ actual - expected{newline}{newline}+ [{newline}+   undefined,{newline}+   null{newline}+ ]{newline}- []{newline}"
+            )
+        );
     }
 
     #[test]
@@ -3886,7 +4519,7 @@ mod tests {
         assert_eq!(aligned.repair["needed"], false);
 
         let missing = build_registry_parser_alignment_result(
-            &[entry],
+            std::slice::from_ref(&entry),
             &json!({"totalOwners": 0, "owners": []}),
             &[],
             1,
@@ -3900,6 +4533,99 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        assert_eq!(
+            missing.check.details[0],
+            "Parse report should cover every canonical parseable source owner/url, allowing canonicalized duplicate owner/source blocks: plan:pathway:alias-one::https://example.edu/requirements\n\n0 !== 1\n"
+        );
+
+        let duplicate_missing = build_registry_parser_alignment_result(
+            &[entry.clone(), entry],
+            &json!({"totalOwners": 0, "owners": []}),
+            &[],
+            1,
+        );
+        assert_eq!(
+            duplicate_missing.check.details[0],
+            "Parse report should cover every canonical parseable source owner/url, allowing canonicalized duplicate owner/source blocks: plan:pathway:alias-one::https://example.edu/requirements, plan:pathway:alias-one::https://example.edu/requirements\n\n-1 !== 1\n"
+        );
+    }
+
+    #[test]
+    fn strict_assertion_helpers_match_node_scalar_and_array_diagnostics() {
+        let actual = json!(0);
+        let message = js_strict_assertion_error("count mismatch", Some(&actual), Some(&json!(1)));
+        let newline = char::from(10).to_string();
+        assert_eq!(
+            message,
+            format!("count mismatch{newline}{newline}0 !== 1{newline}")
+        );
+
+        let negative_zero: Value = serde_json::from_str("-0").unwrap();
+        let negative_zero_decimal: Value = serde_json::from_str("-0.0").unwrap();
+        let positive_zero = json!(0);
+        assert!(!js_strict_value_equal(
+            Some(&negative_zero),
+            Some(&positive_zero)
+        ));
+        assert!(js_strict_value_equal(
+            Some(&negative_zero),
+            Some(&negative_zero_decimal)
+        ));
+        assert_eq!(js_assert_value_repr(Some(&negative_zero)), "-0");
+        assert_eq!(
+            js_strict_assertion_error("zero mismatch", Some(&negative_zero), Some(&positive_zero)),
+            format!(
+                "zero mismatch{newline}+ actual - expected{newline}{newline}+ -0{newline}- 0{newline}"
+            )
+        );
+        assert_eq!(
+            js_strict_assertion_error("zero mismatch", Some(&positive_zero), Some(&negative_zero)),
+            format!(
+                "zero mismatch{newline}+ actual - expected{newline}{newline}+ 0{newline}- -0{newline}"
+            )
+        );
+        let rounded_integer: Value = serde_json::from_str("9007199254740992").unwrap();
+        let unrepresentable_next_integer: Value = serde_json::from_str("9007199254740993").unwrap();
+        assert!(js_strict_value_equal(
+            Some(&rounded_integer),
+            Some(&unrepresentable_next_integer)
+        ));
+        assert_eq!(
+            js_assert_value_repr(Some(&unrepresentable_next_integer)),
+            "9007199254740992"
+        );
+
+        let array_error = js_deep_array_assertion_error(
+            "array mismatch",
+            &[Some(json!("a")), Some(json!("b"))],
+            &[],
+        );
+        assert_eq!(
+            array_error,
+            format!(
+                "array mismatch{newline}+ actual - expected{newline}{newline}+ [{newline}+   'a',{newline}+   'b'{newline}+ ]{newline}- []{newline}"
+            )
+        );
+
+        let set_diff_error =
+            js_deep_set_diff_assertion_error("owner mismatch", &[], &["owner-a".to_string()]);
+        assert_eq!(
+            set_diff_error,
+            format!(
+                "owner mismatch{newline}+ actual - expected{newline}{newline}  {{{newline}    leftOnly: [],{newline}+   rightOnly: [{newline}+     'owner-a'{newline}+   ]{newline}-   rightOnly: []{newline}  }}{newline}"
+            )
+        );
+        let two_sided_set_diff_error = js_deep_set_diff_assertion_error(
+            "two-sided mismatch",
+            &["review-only".to_string()],
+            &["source-gap-only".to_string()],
+        );
+        assert_eq!(
+            two_sided_set_diff_error,
+            format!(
+                "two-sided mismatch{newline}+ actual - expected{newline}{newline}  {{{newline}+   leftOnly: [{newline}+     'review-only'{newline}+   ],{newline}+   rightOnly: [{newline}+     'source-gap-only'{newline}+   ]{newline}-   leftOnly: [],{newline}-   rightOnly: []{newline}  }}{newline}"
+            )
         );
     }
 
@@ -4038,6 +4764,53 @@ mod tests {
     }
 
     #[test]
+    fn json_report_loader_distinguishes_existing_unreadable_paths_from_missing_reports() {
+        let unique_stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gator-guide-source-pipeline-unreadable-{}-{unique_stamp}",
+            std::process::id()
+        ));
+        let report_path = root
+            .join(".tmp")
+            .join("reports")
+            .join("transfer-planner-primary-source-discovery.json");
+        fs::create_dir_all(&report_path).unwrap();
+        let error = load_source_pipeline_json_reports(&root).unwrap_err();
+        assert_eq!(error, "EISDIR: illegal operation on a directory, read");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_reader_matches_node_utf8_replacement_for_malformed_bytes() {
+        let unique_stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gator-guide-source-pipeline-invalid-utf8-{}-{unique_stamp}",
+            std::process::id()
+        ));
+        let report_path = root
+            .join(".tmp")
+            .join("reports")
+            .join("transfer-planner-primary-source-discovery.json");
+        fs::create_dir_all(report_path.parent().unwrap()).unwrap();
+        fs::write(&report_path, b"{\"value\":\"\xff\"}").unwrap();
+
+        let report = read_source_pipeline_json_report(
+            &root,
+            "transfer-planner-primary-source-discovery.json",
+            "primary-source discovery report",
+        )
+        .unwrap();
+        assert_eq!(report, json!({"value": "�"}));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn json_core_orchestrator_loads_cjs_report_paths_from_source_root() {
         let unique_stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4096,14 +4869,33 @@ mod tests {
         let execution = build_source_pipeline_core_execution_from_json(&input).unwrap();
         assert_eq!(execution.exit_code, 0);
         assert_eq!(execution.report.outcome, "passed");
-        assert_eq!(execution.report.checks.len(), 12);
+        assert_eq!(execution.report.checks.len(), 20);
         assert_eq!(
-            execution.report.checks[10].id,
-            "stale-year-replacement-trigger"
+            execution
+                .report
+                .checks
+                .iter()
+                .map(|check| (check.id.clone(), check.label.clone()))
+                .collect::<Vec<_>>(),
+            cjs_validator_check_contract()
         );
         assert_eq!(
-            execution.report.checks[11].id,
-            "weak-existing-primary-replacement-trigger"
+            execution.report.checks[10..]
+                .iter()
+                .map(|check| check.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "stale-year-replacement-trigger",
+                "weak-existing-primary-replacement-trigger",
+                "biochemistry-sibling-discovery-finds-current-route-pages",
+                "newer-sibling-docs-outrank-older-pdfs-when-route-matches",
+                "year-signal-does-not-override-route-match",
+                "multi-pathway-majors-do-not-auto-swap-to-single-route-pages",
+                "replacement-candidates-come-from-real-official-links",
+                "undergraduate-pages-outrank-timeline-and-graduate-pages",
+                "strong-existing-primaries-do-not-churn",
+                "astronomy-fixture-prefers-undergraduate-program",
+            ]
         );
         fs::remove_dir_all(source_root).unwrap();
     }
@@ -4119,6 +4911,7 @@ mod tests {
             &source_root,
             &json!({"owners": [], "weakExistingOwners": []}),
             &json!({"campuses": []}),
+            true,
         )
         .unwrap();
         assert!(
@@ -4138,6 +4931,49 @@ mod tests {
         assert!(context["activePathways"].as_array().unwrap().len() > 0);
         assert!(context["generatedPlans"].as_array().unwrap().len() > 0);
         assert!(context["generatedParsedBlocks"].as_array().unwrap().len() > 0);
+        let rust_entries = build_rust_parseable_entries_from_canonical_context(&context).unwrap();
+        let entry_keys = |entries: &[Value]| {
+            entries
+                .iter()
+                .map(|entry| {
+                    json!([
+                        entry.get("ownerId"),
+                        entry.get("planId"),
+                        entry.get("pathwayId"),
+                        entry.get("url"),
+                        entry.get("parserType"),
+                        entry.get("isPrimaryDegreeRequirementsLink"),
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
+        let rust_keys = entry_keys(&rust_entries);
+        let cjs_keys = entry_keys(
+            context["parseableRequirementSourceEntries"]
+                .as_array()
+                .unwrap(),
+        );
+        let first_difference = rust_keys
+            .iter()
+            .zip(&cjs_keys)
+            .position(|(rust, cjs)| rust != cjs);
+        let rust_title = first_difference
+            .and_then(|index| rust_entries.get(index))
+            .and_then(|entry| entry.get("ownerTitle"));
+        let cjs_title = first_difference
+            .and_then(|index| context["parseableRequirementSourceEntries"].get(index))
+            .and_then(|entry| entry.get("ownerTitle"));
+        assert!(
+            rust_keys.len() == cjs_keys.len() && first_difference.is_none(),
+            "Rust parseable-manifest selection differed from CJS: Rust {} entries, CJS {} entries, first mismatch at {:?} (Rust {:?} {:?}, CJS {:?} {:?})",
+            rust_keys.len(),
+            cjs_keys.len(),
+            first_difference,
+            rust_title,
+            first_difference.and_then(|index| rust_keys.get(index)),
+            cjs_title,
+            first_difference.and_then(|index| cjs_keys.get(index)),
+        );
     }
 
     #[test]
@@ -4191,7 +5027,7 @@ mod tests {
         let execution = build_source_pipeline_core_execution_from_json(&input).unwrap();
         assert_eq!(execution.exit_code, 0);
         assert_eq!(execution.report.outcome, "passed");
-        assert_eq!(execution.report.checks.len(), 12);
+        assert_eq!(execution.report.checks.len(), 20);
         assert!(
             execution.report.checks[10..]
                 .iter()
@@ -4504,6 +5340,46 @@ mod tests {
         assert_eq!(candidate["label"], "Degree requirements");
         assert_eq!(candidate["ownerTitle"], "Sample Major");
         assert_eq!(candidate["pathwayId"], Value::Null);
+    }
+
+    #[test]
+    fn suspicious_pathway_owner_keys_are_derived_from_structural_ids_and_labels() {
+        let pathways = [
+            json!({
+                "id": "plan:pathway:2-of-the-4-credits-required-for-the-concentration",
+                "planId": "plan",
+                "pathwayId": "2-of-the-4-credits-required-for-the-concentration",
+                "label": "Ordinary pathway"
+            }),
+            json!({
+                "id": "plan:pathway:other",
+                "planId": "plan",
+                "pathwayId": "other",
+                "label": "Download the pathway PDF"
+            }),
+            json!({
+                "id": "plan:pathway:clean",
+                "planId": "plan",
+                "pathwayId": "clean",
+                "label": "Degree requirements"
+            }),
+        ];
+        let keys = build_structurally_suspicious_pathway_owner_keys(&pathways);
+        assert_eq!(
+            keys,
+            HashSet::from([
+                normalized_owner_key(
+                    pathways[0].get("id"),
+                    pathways[0].get("planId"),
+                    pathways[0].get("pathwayId")
+                ),
+                normalized_owner_key(
+                    pathways[1].get("id"),
+                    pathways[1].get("planId"),
+                    pathways[1].get("pathwayId")
+                ),
+            ])
+        );
     }
 
     #[test]
@@ -5080,6 +5956,49 @@ mod tests {
     }
 
     #[test]
+    fn javascript_array_sort_and_join_preserve_missing_null_and_falsey_values() {
+        let entries = [
+            json!({"ownerId": "z"}),
+            json!({"ownerId": null}),
+            json!({}),
+            json!({"ownerId": "a"}),
+        ];
+        let sorted = sort_js_default_values(
+            entries
+                .iter()
+                .map(|entry| entry.get("ownerId").cloned())
+                .collect(),
+        );
+        assert_eq!(sorted, [json!("a"), json!(null), json!("z"), json!(null)]);
+        assert_eq!(
+            js_join_property_values(entries.iter(), "ownerId", 3),
+            "z, , "
+        );
+    }
+
+    #[test]
+    fn locale_collation_matches_cjs_punctuation_and_case_order() {
+        assert_eq!(
+            cjs_locale_compare(
+                "Biology - B.S. Ecology, Evolution, and Conservation option",
+                "Biology (BS)"
+            ),
+            Ordering::Less
+        );
+        assert_eq!(cjs_locale_compare("biology", "Biology"), Ordering::Less);
+        assert_eq!(cjs_locale_compare("B.A.", "BA"), Ordering::Less);
+        assert_eq!(
+            unique_locale_sorted(
+                ["id&", "id/", "id.", "id-", "id_", "id", ""]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            ),
+            ["id", "id_", "id-", "id.", "id/", "id&"]
+        );
+    }
+
+    #[test]
     fn parseable_manifest_selection_applies_plan_parser_and_owner_order_rules() {
         let manifest = [
             json!({"ownerId": "zeta", "ownerType": "major", "campusId": "uw-seattle", "planId": "zeta", "ownerTitle": "Zulu Major", "isPrimaryDegreeRequirementsLink": true, "parserType": "html-degree-page", "url": "https://example.edu/zulu"}),
@@ -5118,6 +6037,13 @@ mod tests {
                 "support".to_string(),
                 "pathway".to_string()
             ])
+        );
+        assert_eq!(
+            build_parseable_primary_manifest_entries(&manifest)
+                .iter()
+                .map(|entry| entry["ownerId"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["major", "major", "pathway"]
         );
         assert_eq!(
             build_parseable_primary_manifest_owner_ids(&manifest),
@@ -5339,6 +6265,11 @@ mod tests {
         let second = json!("https://astro.washington.edu/degree/path");
         assert_eq!(
             normalize_requirement_source_url_for_coverage(Some(&first)),
+            normalize_requirement_source_url_for_coverage(Some(&second))
+        );
+        let padded = json!(" HTTPS://ASTRO.WASHINGTON.EDU:443/degree/path///?x=1#section ");
+        assert_eq!(
+            normalize_requirement_source_url_for_coverage(Some(&padded)),
             normalize_requirement_source_url_for_coverage(Some(&second))
         );
     }

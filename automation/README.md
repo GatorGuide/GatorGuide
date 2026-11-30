@@ -12,6 +12,12 @@ The Rust `refresh-planner` command now owns section selection, ordered step exec
 
 For successful scheduled/manual refreshes, the workflow stages only public planner outputs, commits and pushes changed data to `main`, and creates a uniquely tagged GitHub release even when the data is unchanged. It also builds and deploys GitHub Pages. Direct pushes to `main` use the same workflow for Pages deployment without running a planner refresh or creating a release.
 
+The standalone `check-source-year-coverage` command reads the existing cached Green River public-materials JSON and writes only the source-year coverage JSON/Markdown reports; it does not refresh or download sources. `--source-root <path>` selects an alternate source directory for isolated verification. Representative cached-materials JSON/Markdown parity passes; the CJS reference and `source/package.json` entry points remain unchanged pending broader lifecycle/error-path review.
+
+```sh
+cargo run --manifest-path automation/Cargo.toml -- check-source-year-coverage [--source-root <path>]
+```
+
 ## Source fingerprint builder (Rust port in progress)
 
 `build-source-fingerprints` implements the fingerprint/report orchestration and writes the two reports, classification reports, and generated TypeScript registry. Missing prerequisite reports are still produced by the maintained Node scripts. Its current generated-owner index is read from `student-runtime.generated` JSON, while CJS derives that index from TypeScript source-generated models; this is a known parity gap. The existing CJS script and package launchers remain unchanged and authoritative until source-model parity is verified; this Rust command is not a production cutover.
