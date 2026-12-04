@@ -121,24 +121,13 @@ To update all course information in course planner, double-click the course plan
 
 There will be a few options that will walk you through on what to update and how it should do it. After waiting around 20 minutes (hopefully), you are free to commit and push the updates so the new information is added to the repo.
 
-The Windows launchers are compiled from `windows-launcher/`. From the repository root, use the shared Rust-build CLI when this project is inside the ObsidianNotes checkout; standalone clones retain a direct Cargo fallback:
+The Windows launchers are compiled from `windows-launcher/`. From the repository root, use the project wrapper, which delegates Cargo orchestration to the shared Rust-build CLI in the ObsidianNotes checkout and keeps a direct Cargo fallback for standalone clones:
 
 ```powershell
-$shared = "..\..\libraries\rust-build\build.bat"
-if (Test-Path $shared) {
-    & $shared --build --workspace windows-launcher --package gatorguide-windows-launcher --bin gatorguide-windows-launcher --locked --no-sync
-    if ($LASTEXITCODE -ne 0) { throw "Shared rust-build failed with exit code $LASTEXITCODE" }
-    & $shared --register-cargo-target target --workspace windows-launcher
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Cargo target was not adopted for shared cache cleanup." }
-} else {
-    cargo build --release --locked --manifest-path windows-launcher/Cargo.toml --bin gatorguide-windows-launcher
-    if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
-}
-$launcher = "windows-launcher/target/release/gatorguide-windows-launcher.exe"
-Copy-Item $launcher Course-Planner-Updater.exe
-Copy-Item $launcher Start-to-run.exe
-Copy-Item $launcher add-or-remove-resources.exe
-Copy-Item $launcher source/scripts/Course-Planner-Updater.exe
+.\windows-launcher\build.ps1 build       # release build and update the four launcher copies
+.\windows-launcher\build.ps1 dev         # debug build for development
+.\windows-launcher\build.ps1 fast-build  # incremental optimized development build
+.\windows-launcher\build.ps1 uninstall   # remove only the verified Cargo build cache
 ```
 
-Use `--dev` for a debug build or `--fast-build` for incremental optimized development iterations. After explicit Cargo-target registration, `& $shared --uninstall --workspace windows-launcher --target-dir target` removes only that managed cache; it does not delete the four caller-owned launcher copies above.
+`fast-build` requires the shared Rust-build checkout. Uninstall preserves the four project-owned launcher copies and other application data.
