@@ -125,8 +125,8 @@ The Windows launchers are compiled from `windows-launcher/`. From the repository
 
 ```powershell
 .\windows-launcher\build.ps1 build       # release build and update the four launcher copies
-.\windows-launcher\build.ps1 dev         # debug build for development
-.\windows-launcher\build.ps1 fast-build  # incremental optimized development build
+.\windows-launcher\build.ps1 dev         # debug build; leaves published copies unchanged
+.\windows-launcher\build.ps1 fast-build  # incremental optimized build; leaves copies unchanged
 .\windows-launcher\build.ps1 uninstall   # remove only the verified Cargo build cache
 ```
 

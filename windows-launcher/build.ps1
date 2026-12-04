@@ -53,6 +53,10 @@ $launcher = Join-Path $target "$profileDirectory\gatorguide-windows-launcher.exe
 if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
     throw "Build succeeded but the launcher was not found: $launcher"
 }
+if ($Mode -ne "build") {
+    Write-Host "Built $Mode GatorGuide launcher without changing the published copies: $launcher"
+    return
+}
 $destinations = @(
     (Join-Path $projectRoot "Course-Planner-Updater.exe"),
     (Join-Path $projectRoot "Start-to-run.exe"),
