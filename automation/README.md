@@ -1,5 +1,15 @@
 # Deterministic scheduled automations
 
+From the GatorGuide repository root, the examples below use
+`automation/run-helper.sh`, which delegates the automation binary's build and
+cache lifecycle to shared RustBuild when the ObsidianNotes checkout is present.
+On Windows, invoke the same arguments with
+`PowerShell -NoProfile -ExecutionPolicy Bypass -File automation/run-helper.ps1`.
+The default profile is `dev`; use `RUST_BUILD_PROFILE=build` for release,
+`fast-build` for the shared fast profile, and `uninstall` to remove only the
+automation Cargo target cache. Standalone clones retain a locked Cargo fallback
+for dev/release builds.
+
 A read-only Windows Task Scheduler query found no matching GatorGuide/planner task. The repository has an active weekly planner workflow and a dedicated monthly UW Green River transfer-equivalency refresh; scholarship and internship review workflows remain disabled.
 
 GitHub may still list platform-managed dynamic workflows in Actions. Dependabot update configuration was removed, Dependabot security auto-updates were disabled, and CodeQL default setup is now not configured. GitHub's Dependency Graph entry is platform-managed (`dynamic/dependabot/update-graph`) and has no repository workflow file; its workflow-disable API request returned HTTP 422.
@@ -15,7 +25,7 @@ For successful scheduled/manual refreshes, the workflow stages only public plann
 The standalone `check-source-year-coverage` command reads the existing cached Green River public-materials JSON and writes only the source-year coverage JSON/Markdown reports; it does not refresh or download sources. `--source-root <path>` selects an alternate source directory for isolated verification. Representative cached-materials JSON/Markdown parity passes; the CJS reference and `source/package.json` entry points remain unchanged pending broader lifecycle/error-path review.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- check-source-year-coverage [--source-root <path>]
+./automation/run-helper.sh check-source-year-coverage [--source-root <path>]
 ```
 
 ## Source fingerprint builder (Rust port in progress)
@@ -23,7 +33,7 @@ cargo run --manifest-path automation/Cargo.toml -- check-source-year-coverage [-
 `build-source-fingerprints` implements the fingerprint/report orchestration and writes the two reports, classification reports, and generated TypeScript registry. Missing prerequisite reports are still produced by the maintained Node scripts. Its current generated-owner index is read from `student-runtime.generated` JSON, while CJS derives that index from TypeScript source-generated models; this is a known parity gap. The existing CJS script and package launchers remain unchanged and authoritative until source-model parity is verified; this Rust command is not a production cutover.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   build-source-fingerprints [--check-sources-first] [--parse-requirements-first]
 ```
 
@@ -32,7 +42,7 @@ cargo run --manifest-path automation/Cargo.toml -- \
 `probe-owner-source-links` reproduces the owner selection, local-HTML or HTTP fetch, supplemental-document candidate checks, expectations, and console report from `probe-transfer-planner-owner-source-links.cjs`. It loads the canonical TypeScript manifest/bootstrap registries through a small Node bridge; selection and probing use the Rust planner APIs. The CJS reference and package launcher remain unchanged pending broader parity verification.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   probe-owner-source-links --target-plan-id <plan-id> [checks]
 ```
 
@@ -41,13 +51,13 @@ cargo run --manifest-path automation/Cargo.toml -- \
 `spot-check-planner-major` reads the generated bootstrap plan array, applies the CJS alias/parent-plan selection rules, and supports listing majors, printing or writing the direct-command report, and selecting targeted refresh/parse/assert/probe actions. The selected operations delegate to their existing CJS scripts, matching the original orchestrator's responsibilities; the CJS reference and package launchers remain unchanged pending parity review. The default command-file path is `source/.tmp/reports/planner-major-spot-check-commands.md`.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   spot-check-planner-major --list [--campus-id <campus-id>]
 
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   spot-check-planner-major --commands [--campus-id <campus-id>] [--write-command-file [path]]
 
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   spot-check-planner-major --target-plan-id <plan-id> [--standard] [--refresh] [--probe]
 ```
 
@@ -56,7 +66,7 @@ cargo run --manifest-path automation/Cargo.toml -- \
 The automation binary exposes `audit-planner-publish-readiness` with `course-source-coverage`, `requirement-source-fidelity`, `student-visible-facts`, and `release-readiness` modes. It writes the selected JSON and Markdown reports under `source/.tmp/reports`; release readiness is the default.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   audit-planner-publish-readiness [--mode <mode>] [--run-checks]
 ```
 
@@ -67,7 +77,7 @@ The CJS audit script and its package launchers remain unchanged pending Rust par
 `audit-source-backed-coverage` scores the source-backed coverage, generated-registry, and mapping audits. It reads one planner-context JSON object from stdin and writes the selected JSON and Markdown report under `source/.tmp/reports`.
 
 ```sh
-cargo run --manifest-path automation/Cargo.toml -- \
+./automation/run-helper.sh \
   audit-source-backed-coverage [--mapping-only | --generated-registry-only] [--report-only] [--target-plan-id <id>] [--protected-only] --context-stdin
 ```
 
@@ -93,9 +103,9 @@ gh workflow enable "Internship Source Review (Dormant)" --repo MarsLuay/GatorGui
 Run the collector locally without changing the catalog:
 
 ```sh
-cargo run --locked --release --manifest-path automation/Cargo.toml -- \
+RUST_BUILD_PROFILE=build ./automation/run-helper.sh \
   collect-opportunities --category scholarships --output /tmp/scholarship-candidates.json
 
-cargo run --locked --release --manifest-path automation/Cargo.toml -- \
+RUST_BUILD_PROFILE=build ./automation/run-helper.sh \
   collect-opportunities --category internships --output /tmp/internship-candidates.json
 ```
